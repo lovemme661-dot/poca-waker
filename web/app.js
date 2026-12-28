@@ -1,5 +1,6 @@
 'use strict';
 const THEMES = /*THEMES*/0;  // [{id,name,bg,meta:{env,key,t,hik,hit,additive,hmax},files:[...],hi:[...]}]
+const SPR = /*SPR*/null;  // {files:[...]} 랜덤 뽑기용 장식 조각
 const SAMPLE = 'ASSET:sample.jpg';
 const $ = id => document.getElementById(id);
 const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
@@ -142,8 +143,8 @@ const bind = (unit, t) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture
 
 /* 시차용 높이: 부품을 조금 넓힌 뒤 기울기를 SLOPE 이하로 눌러, 기울여도 윤곽이 겹쳐 보이지 않게 한다 */
 const BASE = 4.5, SLOPE = 1.1, MAXPAR = .34;
-function reliefMap(imgs, META, W, H) {
-  const w = 384, h = 480, ppm = w / FW, d = pixels(imgs.d, w, h), n = w * h;
+function reliefMap(imgs, META, W, H, w = 384) {
+  const h = w * 1.25, ppm = w / FW, d = pixels(imgs.d, w, h), n = w * h;
   let a = new Float32Array(n), b = new Float32Array(n);
   for (let i = 0; i < n; i++) a[i] = Math.max(BASE, d[i * 4] / 255 * META.hmax);
   const pass = (src, dst, dx, dy, r, avg) => {
@@ -195,17 +196,17 @@ function reliefMap(imgs, META, W, H) {
   const c = mk(w, h); c.getContext('2d').putImageData(im, 0, 0);
   return pixels(c, W, H);
 }
-function prepare(imgs, META) {
+function prepare(imgs, META, made) {
   let box = { x0: -40, x1: 40, y0: -52, y1: 52 }, seen = { x0: -44, x1: 44, y0: -55, y1: 55 }, aux, shadowC, tc;
   /* aux: R = 시차용 높이, G = 카드 윤곽, B = 원래 높이 */
-  const W = 1024, H = 1280, d = pixels(imgs.d, W, H), a = pixels(imgs.a, W, H), rel = reliefMap(imgs, META, W, H);
+  const W = made || 1024, H = W * 1.25, d = pixels(imgs.d, W, H), a = pixels(imgs.a, W, H), rel = reliefMap(imgs, META, W, H, made ? 240 : 384);
   let hasA = false; for (let i = 3; i < a.length; i += 4) if (a[i] < 250) { hasA = true; break; }
   const ch = hasA ? 3 : 0, out = new ImageData(W, H), o = out.data;
   /* 카드 밖에 떠 있는 작은 점(렌더 잡티)은 윤곽에서 지운다 */
   const sum = new Int32Array((W + 1) * (H + 1));
   for (let y = 0; y < H; y++) for (let x = 0, row = 0; x < W; x++) { row += a[(y * W + x) * 4 + ch] > 128 ? 1 : 0; sum[(y + 1) * (W + 1) + x + 1] = sum[y * (W + 1) + x + 1] + row; }
   const R = 9, clean = (x, y, v) => {
-    if (!v) return 0;
+    if (!v || made) return v;
     const mx = Math.abs(x / W * FW - FW / 2), my = Math.abs(y / H * FH - FH / 2);
     if (mx < 38.5 && my < 50.5) return v;
     const l = Math.max(0, x - R), r = Math.min(W, x + R + 1), t = Math.max(0, y - R), b = Math.min(H, y + R + 1), k = W + 1;
@@ -226,14 +227,14 @@ function prepare(imgs, META) {
   if (u1 > u0) seen = { x0: u0, x1: u1, y0: v0, y1: v1 };
   aux = mk(W, H); aux.getContext('2d').putImageData(out, 0, 0);
   /* 바닥 그림자: 카드 바깥의 T, 카드 안쪽은 옅은 그늘로 채워 흐리게 */
-  const w = 240, h = 300, t = pixels(imgs.t, w, h), m = pixels(aux, w, h), buf = new Float32Array(w * h * 3);
+  const w = made ? 120 : 240, h = w * 1.25, t = pixels(imgs.t, w, h), m = pixels(aux, w, h), buf = new Float32Array(w * h * 3);
   for (let i = 0; i < w * h; i++) {
     const al = m[i * 4 + 1] / 255;
     for (let c = 0; c < 3; c++) buf[i * 3 + c] = Math.min(1, LIN[t[i * 4 + c]] * META.t) * (1 - al) + .8 * al;
   }
   /* 바닥의 작은 점은 중앙값으로 지운다 */
   const tmp = Float32Array.from(buf), near = new Float32Array(25);
-  for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) for (let c = 0; c < 3; c++) {
+  if (!made) for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) for (let c = 0; c < 3; c++) {
     for (let j = 0; j < 25; j++) near[j] = tmp[((y + (j / 5 | 0) - 2) * w + x + j % 5 - 2) * 3 + c];
     buf[(y * w + x) * 3 + c] = near.sort()[12];
   }
@@ -244,7 +245,7 @@ function prepare(imgs, META) {
       dst[(y * w + x) * 3 + c] = s / (2 * r + 1);
     }
   };
-  blur(buf, tmp, 1, 0, 2); blur(tmp, buf, 0, 1, 2);
+  blur(buf, tmp, 1, 0, made ? 1 : 2); blur(tmp, buf, 0, 1, made ? 1 : 2);
   const si = new ImageData(w, h);
   for (let i = 0; i < w * h; i++) {
     for (let c = 0; c < 3; c++) si.data[i * 4 + c] = ENC[(Math.min(1, buf[i * 3 + c]) * 4096) | 0];
@@ -254,6 +255,7 @@ function prepare(imgs, META) {
   /* 가운데(창)의 반사·투과량 */
   const at = img => { const x = ctx2(mk(8, 8)); x.drawImage(img, img.width * .47, img.height * .47, img.width * .06, img.height * .06, 0, 0, 8, 8); const p = x.getImageData(0, 0, 8, 8).data, s = [0, 0, 0]; for (let i = 0; i < 256; i += 4) for (let c = 0; c < 3; c++) s[c] += LIN[p[i + c]] / 64; return s; };
   tc = at(imgs.t).map(v => Math.max(.7, Math.min(1.1, v * META.t)));
+  if (made) seen = { x0: -44, x1: 44, y0: -55, y1: 55 }; /* 뽑을 때마다 크기가 흔들리지 않게 */
   return { aux, shadowC, box, seen, tc };
 }
 
@@ -318,7 +320,7 @@ function updatePhoto() {
   setPhotoTex();
   if (!$('pop').hidden) drawCrop($('crop'), 330, 510);
 }
-function setPhoto(src) { photo = src; crop = { z: 1, x: .5, y: .5 }; $('zoom').value = 1; updatePhoto(); }
+function setPhoto(src) { photo = src; crop = { z: 1, x: .5, y: .5 }; $('zoom').value = 1; updatePhoto(); if (mode === 'rand' && curO && curO.color === 'photo') draw(curO, true); }
 /* 어떤 사진이든 캔버스에 다시 그려 촬영 위치 같은 정보(EXIF)를 버린다 */
 async function toCleanCanvas(blob) {
   let bmp = null, url = null;
@@ -458,12 +460,19 @@ function setBg(hex, now) {
   const c = rgb(hex); document.documentElement.classList.toggle('dark', c[0] * .3 + c[1] * .59 + c[2] * .11 < 125);
   if (now) { BG = rgb(hex); fade = null; } else { fade = { from: BG.slice(), to: rgb(hex), t0: performance.now() }; kick(); }
 }
-const tabs = THEMES.map((t, i) => {
-  const b = document.createElement('button'); b.type = 'button'; b.textContent = t.name; b.onclick = () => setTheme(i);
-  $('tabs').append(b); return b;
-});
+const tabs = [];
+for (const g of ['기본 4종', '남자용 4종']) {
+  const list = THEMES.map((t, i) => [t, i]).filter(x => x[0].group === g);
+  if (!list.length) continue;
+  const box = document.createElement('div'), h = document.createElement('span'); box.className = 'group'; h.textContent = g; if (THEMES.some(t => t.group !== g)) box.append(h);
+  for (const [t, i] of list) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = t.name; b.onclick = () => setTheme(i);
+    box.append(b); tabs[i] = b;
+  }
+  $('tabs').append(box);
+}
 const markTab = () => tabs.forEach((b, i) => i === cur ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current'));
-if (THEMES.length < 2) $('tabs').hidden = $('prev').hidden = $('next').hidden = true;
+function setArrows() { $('prev').hidden = $('next').hidden = mode === 'rand' || THEMES.length < 2; }
 function loading(on) {
   clearTimeout(loadT);
   if (on) loadT = setTimeout(() => { $('loading').textContent = '불러오는 중'; }, 100);
@@ -480,24 +489,25 @@ async function switchTo(i, dir) {
     say('이 카드를 불러오지 못했어요. 잠시 뒤 다시 골라 주세요.'); return;
   } finally { loading(false); }
   if (i !== want) return;
+  if (mode !== 'design') return;
   const d = dir || (i > cur ? 1 : -1), still = reduced || document.hidden;
   if (!still) await slideTo(offX, -d * view.w, 140, true);
-  th = t; cur = i; zoom = 1; pan = [0, 0]; markTab(); setBg(THEMES[i].bg, still);
+  dropRandom(); th = t; cur = i; zoom = 1; pan = [0, 0]; markTab(); setBg(THEMES[i].bg, still);
   offX = still ? 0 : d * view.w;
   layout();
   if (!still) await slideTo(d * view.w, 0, 180);
 }
 function setTheme(i, dir) {
   if (!ready || !THEMES[i]) return Promise.resolve();
-  want = i;
+  showMode('design'); want = i;
   chain = chain.then(() => switchTo(i, dir)).catch(e => console.warn(e));
   return chain;
 }
-const step = dir => setTheme((want + dir + THEMES.length) % THEMES.length, dir);
+const step = dir => mode === 'rand' ? (dir > 0 ? draw() : back()) : setTheme((want + dir + THEMES.length) % THEMES.length, dir);
 $('prev').onclick = () => step(-1); $('next').onclick = () => step(1);
 addEventListener('keydown', e => {
   if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
-  if (e.target === $('crop') || e.target === $('zoom') || $('saveView')) return;
+  if (e.target.tagName === 'INPUT' || e.target === $('crop') || $('saveView') || !$('drawer').hidden) return;
   e.preventDefault(); step(e.key === 'ArrowLeft' ? -1 : 1);
 });
 const idle = () => new Promise(r => window.requestIdleCallback ? requestIdleCallback(r, { timeout: 4000 }) : setTimeout(r, 600));
@@ -520,10 +530,11 @@ function zoomAt(nz, x, y) {
 }
 cv.addEventListener('pointerdown', e => {
   if (!$('pop').hidden) closePop();
+  closeDrawer();
   cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
   dragging = true; g0 = null; pose.vy = pose.vp = 0;
   if (sw && sw.id !== e.pointerId) { sw = null; if (!anim) offX = 0; }
-  else if (pts.size === 1 && zoom === 1 && THEMES.length > 1 && !anim && !onCard(e.clientX, e.clientY)) sw = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  else if (pts.size === 1 && zoom === 1 && (mode === 'rand' || THEMES.length > 1) && !anim && !onCard(e.clientX, e.clientY)) sw = { id: e.pointerId, x: e.clientX, y: e.clientY };
 });
 cv.addEventListener('pointermove', e => {
   const o = pts.get(e.pointerId); if (!o) return;
@@ -553,10 +564,16 @@ cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(zoom * Math.exp(-
 cv.addEventListener('dblclick', () => { zoom = 1; pan = [0, 0]; kick(); });
 
 /* ---------- 저장 ---------- */
-async function exportBlob(t0 = th) {
-  const { box, aux, tc, meta: META } = t0, BG = rgb(THEMES[t0.i].paper);
-  const hd = await loadParts(THEMES[t0.i].hi);
-  const hk = await bakeImg(hd.hi_k), ht = await bakeImg(hd.hi_t);
+const exportBlob = async t0 => toBlob(await exportCanvas(t0), 'image/png');
+const toBlob = (c, type, q) => new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('blob')), type, q));
+async function exportCanvas(t0 = th) {
+  const { box, aux, tc, meta: META } = t0, BG = rgb(t0.rnd ? t0.rnd.paper : THEMES[t0.i].paper);
+  let hk, ht;
+  if (t0.rnd) ({ hk, ht } = Rnd.hires(t0.rnd));
+  else {
+    const hd = await loadParts(THEMES[t0.i].hi);
+    hk = await bakeImg(hd.hi_k); ht = await bakeImg(hd.hi_t);
+  }
   const m = .4, x0 = box.x0 - m, y1 = box.y1 + m, bw = box.x1 - box.x0 + 2 * m, bh = box.y1 - box.y0 + 2 * m;
   const W = 2400, s = W / bw, H = Math.round(bh * s);
   const out = mk(W, H), ox = out.getContext('2d');
@@ -592,23 +609,25 @@ async function exportBlob(t0 = th) {
     ox.putImageData(res, 0, top);
     await new Promise(r => setTimeout(r));
   }
-  return new Promise((res, rej) => out.toBlob(b => b ? res(b) : rej(new Error('blob')), 'image/png'));
+  out.mm = [bw, bh];
+  return out;
 }
 /* 아티팩트용 저장: 저장 기능이 없으면 그림을 띄워 직접 저장하게 한다 */
 const inArtifact = !!(window.claude && window.claude.use);
 const dlReady = inArtifact ? window.claude.use('downloads').catch(() => null) : Promise.resolve(null);
-async function saveArt(blob, filename) {
+async function saveArt(blob, filename, kind = 'PNG를') {
   const dl = await Promise.race([dlReady, new Promise(r => setTimeout(r, 3000, null))]);
   if (dl) {
-    try { await dl.save({ filename, data: blob }); say('PNG를 저장했어요.'); }
+    try { await dl.save({ filename, data: blob }); say(kind + ' 저장했어요.'); }
     catch (e) { say('저장하지 않았어요. 필요하면 다시 눌러 주세요.'); }
     return;
   }
   const url = URL.createObjectURL(blob);
   if (!inArtifact) {
     const a = document.createElement('a'); a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000); say('PNG를 저장했어요.'); return;
+    setTimeout(() => URL.revokeObjectURL(url), 30000); say(kind + ' 저장했어요.'); return;
   }
+  if (kind !== 'PNG를') { URL.revokeObjectURL(url); say('이 화면에서는 PDF를 저장할 수 없어요. 홈페이지나 파일로 열어 주세요.'); return; }
   const bx = document.createElement('div'), im = document.createElement('img'), p = document.createElement('p'), x = document.createElement('button');
   bx.id = 'saveView'; im.src = url; im.alt = '완성된 포토카드';
   p.textContent = '그림을 길게 누르거나 오른쪽 클릭해서 저장해 주세요.'; x.textContent = '닫기'; x.className = 'primary';
@@ -620,21 +639,75 @@ let saving = false;
 async function save() {
   if (saving || !ready) return;
   saving = true; $('btnSave').disabled = true;
-  const t0 = th, name = THEMES[t0.i].name.replace(/\s/g, ''); say('PNG를 만드는 중이에요.');
-  try { await new Promise(r => setTimeout(r, 30)); await saveArt(await exportBlob(t0), '포카웨이커_v8_' + name + '.png'); }
+  const t0 = th, name = t0.rnd ? '랜덤_' + Rnd.encode(t0.rnd.o) : THEMES[t0.i].name.replace(/\s/g, ''); say('PNG를 만드는 중이에요.');
+  try { await new Promise(r => setTimeout(r, 30)); await saveArt(await exportBlob(t0), '포카웨이커_v9_' + name + '.png'); }
   catch (e) { console.error(e); say('저장하지 못했어요. 다시 눌러 주세요.'); }
   saving = false; $('btnSave').disabled = false;
 }
+
+/* ---------- A4 인쇄: 담은 카드를 A4 한 장에 4장(실제 크기) 또는 9장씩. 메모리에만 둔다 ---------- */
+const sheet = [], A4 = [210, 297];
+let per = 4, printing = false;
+function showSheet() {
+  $('a4Count').textContent = sheet.length ? sheet.length + '장 담았어요 (A4 ' + Math.ceil(sheet.length / per) + '쪽)' : '담지 않으면 지금 카드로 한 쪽을 채워요';
+  $('a4Clear').disabled = !sheet.length;
+  $('a4Big').setAttribute('aria-pressed', String(per === 4)); $('a4Small').setAttribute('aria-pressed', String(per === 9));
+}
+async function printCard() {
+  const c = await exportCanvas(th), w = Math.round(c.mm[0] * 13), h = Math.round(c.mm[1] * 13), o = mk(w, h), x = o.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, w, h);
+  return { jpg: new Uint8Array(await (await toBlob(o, 'image/jpeg', .93)).arrayBuffer()), w, h, mm: c.mm };
+}
+function makePdf(cards, n) {
+  const K = 72 / 25.4, cols = n === 4 ? 2 : 3, cw = (A4[0] - 14) / cols, ch = (A4[1] - 16) / cols, sc = n === 4 ? 1 : Math.min(cw / 97, ch / 121);
+  const parts = [], at = [], enc = new TextEncoder(); let size = 0;
+  const put = d => { const b = typeof d === 'string' ? enc.encode(d) : d; parts.push(b); size += b.length; };
+  const obj = (id, head, body) => { at[id] = size; put(id + ' 0 obj\n' + head); if (body) { put('\nstream\n'); put(body); put('\nendstream'); } put('\nendobj\n'); };
+  const pics = [...new Set(cards)], pages = Math.ceil(cards.length / n), f = v => (v * K).toFixed(2);
+  put('%PDF-1.4\n');
+  obj(1, '<</Type/Catalog/Pages 2 0 R/ViewerPreferences<</PrintScaling/None>>>>');
+  obj(2, '<</Type/Pages/Count ' + pages + '/Kids[' + Array.from({ length: pages }, (_, i) => (3 + i * 2) + ' 0 R').join(' ') + ']>>');
+  const p0 = 3 + pages * 2;
+  for (let p = 0; p < pages; p++) {
+    let s = '';
+    cards.slice(p * n, p * n + n).forEach((c, i) => {
+      const w = c.mm[0] * sc, h = c.mm[1] * sc, x = 7 + cw * (i % cols + .5) - w / 2, y = A4[1] - 8 - ch * ((i / cols | 0) + .5) - h / 2;
+      s += 'q ' + f(w) + ' 0 0 ' + f(h) + ' ' + f(x) + ' ' + f(y) + ' cm /P' + pics.indexOf(c) + ' Do Q\n';
+    });
+    obj(3 + p * 2, '<</Type/Page/Parent 2 0 R/MediaBox[0 0 ' + f(A4[0]) + ' ' + f(A4[1]) + ']/Contents ' + (4 + p * 2) + ' 0 R/Resources<</XObject<<' + pics.map((_, i) => '/P' + i + ' ' + (p0 + i) + ' 0 R').join('') + '>>>>>>');
+    const b = enc.encode(s); obj(4 + p * 2, '<</Length ' + b.length + '>>', b);
+  }
+  pics.forEach((c, i) => obj(p0 + i, '<</Type/XObject/Subtype/Image/Width ' + c.w + '/Height ' + c.h + '/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ' + c.jpg.length + '>>', c.jpg));
+  const n0 = p0 + pics.length, x0 = size;
+  put('xref\n0 ' + n0 + '\n0000000000 65535 f \n' + at.slice(1).map(v => String(v).padStart(10, '0') + ' 00000 n \n').join('') + 'trailer<</Size ' + n0 + '/Root 1 0 R>>\nstartxref\n' + x0 + '\n%%EOF');
+  return new Blob(parts, { type: 'application/pdf' });
+}
+async function a4(job, wait) {
+  if (printing || !ready || !th) return;
+  printing = true; $('a4Add').disabled = $('a4Make').disabled = true; say(wait);
+  try { await new Promise(r => setTimeout(r, 30)); await job(); }
+  catch (e) { console.error(e); say('만들지 못했어요. 다시 눌러 주세요.'); }
+  printing = false; $('a4Add').disabled = $('a4Make').disabled = false; showSheet();
+}
+const addCard = () => a4(async () => { sheet.push(await printCard()); say(sheet.length + '번째 카드를 담았어요. 사진을 바꿔 또 담을 수 있어요.'); }, '카드를 담는 중이에요.');
+const pdfBlob = async () => makePdf(sheet.length ? sheet : Array(per).fill(await printCard()), per);
+$('btnA4').onclick = () => { closePop(); closeDrawer(); const open = $('a4').hidden; $('a4').hidden = !open; $('btnA4').setAttribute('aria-expanded', String(open)); showSheet(); };
+$('a4Shut').onclick = closeA4; $('a4Add').onclick = addCard;
+$('a4Clear').onclick = () => { sheet.length = 0; showSheet(); };
+$('a4Big').onclick = () => { per = 4; showSheet(); }; $('a4Small').onclick = () => { per = 9; showSheet(); };
+$('a4Make').onclick = () => a4(async () => saveArt(await pdfBlob(), '포카웨이커_v9_A4.pdf', 'PDF를'), 'PDF를 만드는 중이에요.');
+function closeA4() { $('a4').hidden = true; $('btnA4').setAttribute('aria-expanded', 'false'); }
 
 /* ---------- 버튼 ---------- */
 function closePop() { $('pop').hidden = true; $('btnCrop').setAttribute('aria-expanded', 'false'); }
 $('btnCrop').onclick = () => {
   if (!ready) return;
+  closeA4();
   if (!$('pop').hidden) return closePop();
   $('pop').hidden = false; $('btnCrop').setAttribute('aria-expanded', 'true'); drawCrop($('crop'), 330, 510);
 };
 $('btnDone').onclick = closePop;
-addEventListener('keydown', e => { if (e.key === 'Escape') closePop(); });
+addEventListener('keydown', e => { if (e.key === 'Escape') { closeA4(); closePop(); closeDrawer(); } });
 let cropRaf = 0;
 const cropChanged = () => { if (!cropRaf) cropRaf = requestAnimationFrame(() => { cropRaf = 0; updatePhoto(); render(); }); };
 function moveCrop(dx, dy) {
@@ -666,7 +739,8 @@ addEventListener('resize', () => { zoom = 1; pan = [0, 0]; layout(); });
 cv.addEventListener('webglcontextlost', e => e.preventDefault());
 cv.addEventListener('webglcontextrestored', async () => {
   cache.clear(); th = null; initGL();
-  try { th = await ensureTheme(cur); layout(); } catch (e) { console.warn(e); say('카드를 다시 불러오지 못했어요. 새로 고쳐 주세요.'); }
+  Rnd.trim();
+  try { if (mode === 'rand') { th = null; await draw(curO, true); } else { th = await ensureTheme(cur); layout(); } } catch (e) { console.warn(e); say('카드를 다시 불러오지 못했어요. 새로 고쳐 주세요.'); }
 });
 async function loadSample() { setPhoto(await toCanvas(SAMPLE)); render(); }
 async function toCanvas(u) { const i = await loadImg(u); const c = mk(i.width, i.height); c.getContext('2d').drawImage(i, 0, 0); return c; }
@@ -684,9 +758,117 @@ async function boot() {
   } catch (e) { console.error(e); say('카드를 불러오지 못했어요. 새로 고쳐 주세요.'); }
   finally { loading(false); }
 }
+/* ---------- 랜덤 뽑기 ---------- */
+let mode = 'design', curO = null, drawing = Promise.resolve(), sprReady = null, lastMs = 0, parts = [], designCur = 0;
+const hist = [], sel = { color: 'r', motif: 'r', amount: 'r' }, locked = { color: false, motif: false, amount: false };
+const KEYS = [['color', '색', Rnd.COLORS], ['motif', '포인트', Rnd.MOTIFS], ['amount', '양', Rnd.AMOUNTS]], chips = {};
+const LOCK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path class="sh" d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+const RMETA = { env: 1, key: 1, t: 1, hik: 1, hit: 1, additive: true, hmax: 12 };
+function loadSpr() {
+  if (!sprReady) sprReady = loadParts(SPR.files).then(async d => { await Rnd.init(d); buildChips(); $('phNote').hidden = !Rnd.placeholder; }).catch(e => { sprReady = null; throw e; });
+  return sprReady;
+}
+function buildChips() {
+  for (const [key, label, list] of KEYS) {
+    const sec = document.createElement('section'), head = document.createElement('div'), h = document.createElement('b'), lk = document.createElement('button'), row = document.createElement('div');
+    h.textContent = label; lk.type = 'button'; lk.className = 'lock'; lk.innerHTML = LOCK; lk.setAttribute('aria-label', label + ' 고정');
+    lk.setAttribute('aria-pressed', 'false');
+    lk.onclick = () => { locked[key] = !locked[key]; lk.setAttribute('aria-pressed', String(locked[key])); };
+    row.className = 'chips'; chips[key] = {};
+    for (const [v, name] of list) {
+      if (key === 'motif' && !Rnd.has(v)) continue;
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = name;
+      b.onclick = () => { sel[key] = v; markChips(); if (v !== 'r' && curO) draw(Object.assign({}, curO, { [key]: v }), false); };
+      row.append(b); chips[key][v] = b;
+    }
+    head.append(h, lk); sec.append(head, row); $('drawer').append(sec);
+  }
+  markChips();
+}
+function markChips() { for (const [key] of KEYS) for (const v in chips[key]) chips[key][v].setAttribute('aria-pressed', String(sel[key] === v)); }
+function nextCard() {
+  const r = new Uint32Array(4); crypto.getRandomValues(r);
+  const value = (key, list, i) => sel[key] !== 'r' ? sel[key] : locked[key] && curO ? curO[key] : list[r[i] % list.length];
+  return {
+    color: value('color', Rnd.COLORS.map(c => c[0]).filter(c => c !== 'r' && c !== 'photo'), 0),
+    motif: value('motif', Rnd.MOTIFS.map(c => c[0]).filter(c => c !== 'r' && Rnd.has(c)), 1),
+    amount: value('amount', ['calm', 'mid', 'mid', 'full', 'full'].map(x => x), 2),
+    rand: r[3] & 0xfffff,
+  };
+}
+function dropRandom() {
+  if (th && th.rnd) { Object.values(th.tex).forEach(x => gl.deleteTexture(x)); th = null; }
+}
+async function makeRandom(o) {
+  const t0 = performance.now(), pl = Rnd.plan(o, photo);
+  const t1 = performance.now(), TW = view.px * view.dpr > 8.5 ? 1024 : 768, imgs = Rnd.screen(pl, TW), t2 = performance.now();
+  const t = prepare(imgs, RMETA, TW); t.meta = RMETA; t.rnd = pl; t.tex = {};
+  ['k_env', 'k1', 'k2', 'k3', 'k4', 'k5'].forEach(n => t.tex[n] = makeTex(imgs[n], 0));
+  t.tex.t = makeTex(imgs.t, 4); t.tex.aux = makeTex(t.aux, 5); t.tex.shadow = makeTex(t.shadowC, 7);
+  delete t.shadowC; Rnd.trim();
+  lastMs = performance.now() - t0; parts = [t1 - t0, t2 - t1, performance.now() - t2].map(Math.round);
+  return t;
+}
+/* o 없으면 새로 뽑기. keep: '이전' 목록에 남기지 않는다 */
+let queued = 0;
+function draw(o, keep) {
+  if (!ready || !SPR) return drawing;
+  if (!o && queued) return drawing;
+  queued++;
+  drawing = drawing.then(async () => {
+    if (mode !== 'rand') return;
+    loading(true);
+    try {
+      await loadSpr(); await tick();
+      const next = o || nextCard(), t = await makeRandom(next);
+      if (mode !== 'rand') { Object.values(t.tex).forEach(x => gl.deleteTexture(x)); return; }
+      if (curO && !keep && Rnd.encode(curO) !== Rnd.encode(next)) { hist.push(curO); if (hist.length > 20) hist.shift(); }
+      curO = next; dropRandom(); th = t; cur = want = -1; zoom = 1; pan = [0, 0]; offX = 0;
+      $('code').value = Rnd.encode(curO); $('btnBack').disabled = !hist.length;
+      setBg(t.rnd.bg, true); layout(); say('');
+    } catch (e) { console.error(e); say('카드를 만들지 못했어요. 다시 눌러 주세요.'); }
+    finally { loading(false); }
+  }).finally(() => { queued--; });
+  return drawing;
+}
+function back() {
+  if (!hist.length || queued) return drawing;
+  const o = hist.pop(); $('btnBack').disabled = !hist.length;
+  return draw(o, true);
+}
+function closeDrawer() { $('drawer').hidden = true; $('btnOpt').setAttribute('aria-expanded', 'false'); }
+function showMode(m) {
+  if (mode === m) return;
+  mode = m;
+  $('tabs').hidden = m !== 'design'; $('rnd').hidden = m !== 'rand';
+  $('mDesign').setAttribute('aria-pressed', String(m === 'design')); $('mRand').setAttribute('aria-pressed', String(m === 'rand'));
+  if (m === 'design') { closeDrawer(); $('phNote').hidden = true; } else if (Rnd.count) $('phNote').hidden = !Rnd.placeholder;
+  setArrows(); markTab();
+}
+function enterRandom() {
+  if (!ready || mode === 'rand') return drawing;
+  if (cur >= 0) designCur = cur;
+  showMode('rand'); want = -1; anim = null; offX = 0; layout();
+  return draw(curO, !!curO);
+}
+$('mRand').onclick = enterRandom;
+$('mDesign').onclick = () => { if (mode === 'rand') setTheme(designCur); };
+$('mRand').hidden = !SPR; $('mode').hidden = !SPR;
+$('btnDraw').onclick = () => draw();
+$('btnBack').onclick = back;
+$('btnOpt').onclick = () => { closePop(); closeA4(); const open = $('drawer').hidden; $('drawer').hidden = !open; $('btnOpt').setAttribute('aria-expanded', String(open)); };
+$('btnShut').onclick = closeDrawer;
+$('code').onchange = () => {
+  const o = Rnd.decode($('code').value);
+  if (o) { $('code').blur(); draw(o); }
+  else { say('없는 번호예요. 여섯 자리를 확인해 주세요.'); $('code').value = curO ? Rnd.encode(curO) : ''; }
+};
+setArrows();
 window.__poca = {
+  enterRandom, draw: o => draw(typeof o === 'string' ? Rnd.decode(o) : o), back, idle: () => drawing,
+  get code() { return curO && Rnd.encode(curO); }, get ms() { return lastMs; }, get split() { return parts; }, get count() { return th && th.rnd ? th.rnd.items.length : 0; },
   ready: boot(),
   setPose(yaw, pitch) { dragging = true; pose.yaw = yaw; pose.pitch = pitch; pose.vy = pose.vp = 0; render(); },
-  exportPNG: () => exportBlob(), render, loadSample, setTheme, themes: THEMES.map(t => t.name),
+  exportPNG: () => exportBlob(), addCard, pdf: async n => { per = n || per; return pdfBlob(); }, render, loadSample, setTheme, themes: THEMES.map(t => t.name),
   get theme() { return cur; }, get gpuThemes() { return [...cache.keys()]; }, get gl() { return gl; },
 };
