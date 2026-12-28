@@ -417,10 +417,10 @@ function screen(pl, TW) {
   cx2(black).fillRect(0, 0, 4, 4);
   return { k_env: black, k1: K, k2: left, k3: right, k4: right, k5: left, t: T, d: D, a: A };
 }
-function hires(pl) {
-  const hk = mk(2400, 3000), ht = mk(2400, 3000);
-  paintColour(pl, PPMM, hk, ht);
-  for (const key of [...cache.keys()]) if (key.endsWith('|' + PPMM)) cache.delete(key);
+function hires(pl, ppm = PPMM) {
+  const hk = mk(FW * ppm, FH * ppm), ht = mk(FW * ppm, FH * ppm);
+  paintColour(pl, ppm, hk, ht);
+  if (ppm === PPMM) for (const key of [...cache.keys()]) if (key.endsWith('|' + PPMM)) cache.delete(key);
   return { hk, ht };
 }
 function trim() { if (cache.size > 260) cache.clear(); }

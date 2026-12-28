@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """python3 build.py [--out ROOT] [sea=DIR ... metal=DIR wing=DIR cam=DIR leather=DIR] [spr=DIR]
-ROOT/repo9, ROOT/art9 (index.html + data/*.js), ROOT/dist/포카웨이커_v9.html (한 파일)."""
+ROOT/repo10, ROOT/art10 (index.html + data/*.js), ROOT/dist/포카웨이커_v10.html (한 파일)."""
 import base64, json, pathlib, re, sys
 R = pathlib.Path(__file__).resolve().parent
 A = R.parent / 'assets'
 THEMES = [('sea', '오로라 바다', 'bake', '#1d5a70'), ('black', '블랙 라벤더', 'bakeB', '#a78bd6'),
           ('cream', '딸기 생크림', 'bakeC2', '#8e2f47'), ('candy', '젤리 캔디', 'bakeD', '#2f4f8f'),
-          ('metal', '리퀴드 크롬', 'bakeE', '#dfe2e6'), ('wing', '다크 윙', 'bakeF', '#cfd3dc'),
-          ('cam', '레트로 디카', 'bakeG', '#e4e6e3'), ('leather', '블랙 레더', 'bakeH', '#d9d5d0')]
+          ('metal', '리퀴드 크롬', 'bakeE', '#1c2438'), ('wing', '다크 윙', 'bakeF', '#93a6cb'),
+          ('cam', '레트로 디카', 'bakeG', '#bf5a3c'), ('leather', '블랙 레더', 'bakeH', '#c79c66')]
 PAPER = {'sea': '#ebe5e6', 'black': '#e6e0ee', 'cream': '#f6e9e6', 'candy': '#e9f1f6', 'metal': '#dfe2e6', 'wing': '#cfd3dc', 'cam': '#e4e6e3', 'leather': '#d9d5d0'}
 GROUP = {t[0]: '남자용 4종' if t[0] in ('metal', 'wing', 'cam', 'leather') else '기본 4종' for t in THEMES}
 MAIN, HI = ['k_env', 'k1', 'k2', 'k3', 'k4', 'k5', 't', 'd', 'a'], ['hi_k', 'hi_t']
@@ -54,12 +54,13 @@ for tid, name, folder, bg in THEMES:
     # 셰이더가 쓰는 값: 선형값 = sRGB해독(픽셀) * 배율
     meta = {'env': 1, 'key': 1, 't': 1, 'hik': 1, 'hit': 1, 'additive': True, 'hmax': 12}
     meta.update(raw.get('page', {}))
-    bg = meta.pop('bg', bg)
+    paper = meta.pop('bg', PAPER[tid])
+    if tid in ('metal', 'cam', 'leather'): meta['rim'] = 0   # 투명 케이스가 없는 틀
     assert re.fullmatch('#[0-9a-fA-F]{6}', bg), (tid, bg)
     data = {n: b64(B / (n + '.webp')) for n in MAIN + HI}
     main = pack(tid, data, MAIN, 1); hi = pack(tid, data, HI, len(main) + 1)
     chunks += main + hi
-    themes.append({'group': GROUP[tid], 'id': tid, 'name': name, 'bg': bg, 'paper': PAPER[tid], 'meta': meta, 'files': [n for n, _ in main], 'hi': [n for n, _ in hi]})
+    themes.append({'group': GROUP[tid], 'id': tid, 'name': name, 'bg': bg, 'paper': paper, 'meta': meta, 'files': [n for n, _ in main], 'hi': [n for n, _ in hi]})
 if not themes: sys.exit('만들 테마가 없어요')
 
 sprdef = None
@@ -101,9 +102,9 @@ def split_site(folder, csp, search):
     (ROOT / folder / 'index.html').write_text(html('', csp, search), encoding='utf-8')
     print(ROOT / folder, len(chunks), 'data files')
 
-split_site('repo9', "'self' file: 'unsafe-inline'", False)
-split_site('art9', None, True)
+split_site('repo10', "'self' file: 'unsafe-inline'", False)
+split_site('art10', None, True)
 blocks = ''.join('<script type="text/plain" id="poca-%s">%s</script>\n' % (n, json.dumps(f)) for n, f in chunks)
-out = ROOT / 'dist' / '포카웨이커_v9.html'; out.parent.mkdir(parents=True, exist_ok=True)
+out = ROOT / 'dist' / '포카웨이커_v10.html'; out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(html(blocks, "'unsafe-inline'"), encoding='utf-8')
 print(out, out.stat().st_size // 1024, 'KB', [t['id'] for t in themes])

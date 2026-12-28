@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; media-src 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>포카웨이커 v9</title>
+<title>포카웨이커 v10</title>
 <style>/*CSS*/</style>
 </head>
 <body>
 <canvas id="gl" role="img" aria-label="꾸민 포토카드. 끌면 기울어지고, 휠이나 두 손가락으로 확대해요."></canvas>
-<h1>포카웨이커 <span>v9</span></h1>
+<h1>포카웨이커 <span>v10</span></h1>
 <div id="stage" aria-hidden="true"></div>
 <button id="prev" class="arrow" aria-label="이전 카드">&#8249;</button>
 <button id="next" class="arrow" aria-label="다음 카드">&#8250;</button>
@@ -38,11 +38,16 @@
 </div>
 <div id="a4" hidden role="dialog" aria-label="A4 인쇄">
   <div class="head"><b>A4 인쇄</b><button id="a4Shut">닫기</button></div>
-  <div class="size"><button id="a4Big" aria-pressed="true">실제 크기 4장</button><button id="a4Small" aria-pressed="false">작게 9장</button></div>
+  <button id="btnMany" class="primary">사진 여러 장 한꺼번에</button>
+  <div class="size"><button id="a4Mix" aria-pressed="true">모두 다르게</button><button id="a4Same" aria-pressed="false">지금 디자인으로</button></div>
+  <div id="a4List" hidden></div>
   <p id="a4Count"></p>
-  <div class="size"><button id="a4Add">이 카드 담기</button><button id="a4Clear">비우기</button></div>
+  <div class="size"><button id="a4Add">지금 카드 담기</button><button id="a4Clear">비우기</button></div>
+  <div class="size"><button id="a4Big" aria-pressed="true">실제 크기 4장</button><button id="a4Small" aria-pressed="false">작게 9장</button></div>
   <button id="a4Make" class="primary">PDF 만들기</button>
+  <button id="a4Stop">그만 만들기</button>
 </div>
+<input id="files" type="file" accept="image/*" multiple hidden>
 <input id="file" type="file" accept="image/*" hidden>
 /*DATA*/<script>/*JS*/</script>
 </body>

@@ -107,3 +107,17 @@ button:focus-visible,input:focus-visible,#crop:focus-visible{outline:2px solid v
 }
 @media (max-width:380px) and (orientation:portrait){.btns{gap:5px}.btns button{font-size:14px;padding:0 9px}.btns button.primary{min-width:0;padding:0 12px}}
 @media (orientation:landscape){#a4{left:auto;right:214px;bottom:12px;transform:none}}
+#a4{max-height:calc(100dvh - 90px);overflow-y:auto;overscroll-behavior:contain}
+#a4>*{flex:none}
+#a4 .size button{font-size:14px}
+#a4List{display:flex;gap:6px;overflow-x:auto;padding:4px 0 6px;scrollbar-width:thin}
+#a4List[hidden]{display:none}
+#a4List div{position:relative;flex:none}
+#a4List .th{width:66px;min-width:0;height:86px;padding:2px;border-radius:8px;background:#fff;display:grid;place-items:center}
+#a4List img{max-width:60px;max-height:80px;display:block}
+#a4List .del{position:absolute;right:-2px;top:-4px;width:28px;min-width:0;height:28px;min-height:0;padding:0;border-radius:14px;background:#2b2a30;border-color:#fff;color:#fff;font-size:16px;line-height:1}
+#a4Stop{display:none}
+.busy #a4Stop{display:block}
+.busy #bar,.busy #prev,.busy #next,.busy #a4>:not(#a4List):not(#a4Stop):not(#a4Count){pointer-events:none;opacity:.5}
+.busy #a4List{pointer-events:none}
+@media (orientation:landscape){#a4{max-height:calc(100dvh - 24px)}}
