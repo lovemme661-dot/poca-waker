@@ -1,23 +1,86 @@
 #!/usr/bin/env python3
-"""python3 build.py [bakeDir] [out.html]  — 모든 것을 한 파일로 묶는다."""
+"""python3 build.py [--out ROOT] [sea=DIR black=DIR cream=DIR candy=DIR]
+ROOT/repo, ROOT/art8 (index.html + data/*.js), ROOT/dist/포카웨이커_v8.html (한 파일)."""
 import base64, json, pathlib, re, sys
 R = pathlib.Path(__file__).resolve().parent
 A = R.parent / 'assets'
-B = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else R.parent / 'bake'
-OUT = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else R.parent / 'dist' / '포카웨이커_v7.html'
+THEMES = [('sea', '오로라 바다', 'bake', '#1d5a70'), ('black', '블랙 라벤더', 'bakeB', '#a78bd6'),
+          ('cream', '딸기 생크림', 'bakeC2', '#8e2f47'), ('candy', '젤리 캔디', 'bakeD', '#2f4f8f')]
+# 저장할 때 투명한 레진 밑에 비치는 밝은 바탕
+PAPER = {'sea': '#ebe5e6', 'black': '#e6e0ee', 'cream': '#f6e9e6', 'candy': '#e9f1f6'}
+MAIN, HI = ['k_env', 'k1', 'k2', 'k3', 'k4', 'k5', 't', 'd', 'a'], ['hi_k', 'hi_t']
+LIMIT = 1_850_000   # 파일 하나(1.9MB 이하)에 담는 base64 글자 수
+DESC = ('레진 장식으로 꾸민 탑로더 포토카드 4종(오로라 바다, 블랙 라벤더, 딸기 생크림, 젤리 캔디)에 내 사진을 넣어 보는 페이지예요. '
+        '옆으로 밀어 카드를 고르고, 사진은 기기 밖으로 나가지 않으며 PNG로 저장할 수 있어요.')
+
+ROOT, folders = R.parent.parent, {}
+args = sys.argv[1:]
+while args:
+    a = args.pop(0)
+    if a == '--out': ROOT = pathlib.Path(args.pop(0)).resolve()
+    else: k, v = a.split('=', 1); folders[k] = pathlib.Path(v)
+assert set(folders) <= {t[0] for t in THEMES}, folders
+
 MIME = {'.woff2': 'font/woff2', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.png': 'image/png'}
-uri = lambda p: 'data:%s;base64,%s' % (MIME[p.suffix], base64.b64encode(p.read_bytes()).decode())
+b64 = lambda p: base64.b64encode(p.read_bytes()).decode()
+uri = lambda p: 'data:%s;base64,%s' % (MIME[p.suffix], b64(p))
 assets = lambda t: re.sub(r'ASSET:([\w.]+)', lambda m: uri(A / m[1]), t)
-NAMES = ['k_env', 'k1', 'k2', 'k3', 'k4', 'k5', 't', 'd', 'a', 'hi_k', 'hi_t']
-bake = {n: uri(B / (n + '.webp')) for n in NAMES}
-raw = json.loads((B / 'meta.json').read_text())
-# 셰이더가 쓰는 값: 선형값 = sRGB해독(픽셀) * 배율
-meta = {'env': 1, 'key': 1, 't': 1, 'hik': 1, 'hit': 1, 'additive': True, 'hmax': 12}
-meta.update(raw.get('page', {}))
-js = (R / 'app.js').read_text(encoding='utf-8')
-js = js.replace('/*BAKE*/0', json.dumps(bake)).replace('/*META*/0', json.dumps(meta))
+
+def pack(tid, data, names, start):
+    files, cur, room = [], {}, LIMIT
+    for n in names:
+        s = data[n]
+        while s:
+            cur[n], s = s[:room], s[room:]
+            room -= len(cur[n])
+            if room <= 0: files.append(cur); cur, room = {}, LIMIT
+    if cur: files.append(cur)
+    return [('%s_%02d' % (tid, start + i), f) for i, f in enumerate(files)]
+
+themes, chunks = [], []
+for tid, name, folder, bg in THEMES:
+    B = folders.get(tid, R.parent / folder)
+    miss = [n + '.webp' for n in MAIN + HI if not (B / (n + '.webp')).is_file()]
+    if not (B / 'meta.json').is_file(): miss.append('meta.json')
+    if miss:
+        print('경고: %s (%s) 건너뜀, 없는 파일: %s' % (tid, B, ' '.join(miss)), file=sys.stderr); continue
+    raw = json.loads((B / 'meta.json').read_text())
+    # 셰이더가 쓰는 값: 선형값 = sRGB해독(픽셀) * 배율
+    meta = {'env': 1, 'key': 1, 't': 1, 'hik': 1, 'hit': 1, 'additive': True, 'hmax': 12}
+    meta.update(raw.get('page', {}))
+    bg = meta.pop('bg', bg)
+    assert re.fullmatch('#[0-9a-fA-F]{6}', bg), (tid, bg)
+    data = {n: b64(B / (n + '.webp')) for n in MAIN + HI}
+    main = pack(tid, data, MAIN, 1); hi = pack(tid, data, HI, len(main) + 1)
+    chunks += main + hi
+    themes.append({'id': tid, 'name': name, 'bg': bg, 'paper': PAPER[tid], 'meta': meta, 'files': [n for n, _ in main], 'hi': [n for n, _ in hi]})
+if not themes: sys.exit('만들 테마가 없어요')
+
+js = (R / 'app.js').read_text(encoding='utf-8').replace('/*THEMES*/0', json.dumps(themes, ensure_ascii=False))
 assert '</script' not in js
-html = (R / 'index.html').read_text(encoding='utf-8').replace('/*CSS*/', assets((R / 'style.css').read_text(encoding='utf-8'))).replace('/*JS*/', assets(js))
-OUT.parent.mkdir(exist_ok=True)
-OUT.write_text(html, encoding='utf-8')
-print(OUT, len(html.encode()) // 1024, 'KB', meta)
+js = assets(js)
+page = (R / 'index.html').read_text(encoding='utf-8').replace('/*CSS*/', assets((R / 'style.css').read_text(encoding='utf-8')))
+
+def html(data_blocks, csp, search=False):
+    h = page
+    if csp is None: h = re.sub(r'<meta http-equiv="Content-Security-Policy"[^>]*>\n', '', h)
+    else: h = h.replace("script-src 'unsafe-inline'", 'script-src ' + csp)
+    if search: h = h.replace('</title>\n', '</title>\n<meta name="claude:search" content="%s">\n' % DESC)
+    return h.replace('/*DATA*/', data_blocks).replace('/*JS*/', js)
+
+def split_site(folder, csp, search):
+    d = ROOT / folder / 'data'; d.mkdir(parents=True, exist_ok=True)
+    for old in d.glob('*.js'): old.unlink()
+    for n, f in chunks:
+        p = d / (n + '.js')
+        p.write_text('(window.POCA_DATA=window.POCA_DATA||{})["%s"]=%s;\n' % (n, json.dumps(f)), encoding='utf-8')
+        assert p.stat().st_size <= 1_900_000
+    (ROOT / folder / 'index.html').write_text(html('', csp, search), encoding='utf-8')
+    print(ROOT / folder, len(chunks), 'data files')
+
+split_site('repo', "'self' file: 'unsafe-inline'", False)
+split_site('art8', None, True)
+blocks = ''.join('<script type="text/plain" id="poca-%s">%s</script>\n' % (n, json.dumps(f)) for n, f in chunks)
+out = ROOT / 'dist' / '포카웨이커_v8.html'; out.parent.mkdir(parents=True, exist_ok=True)
+out.write_text(html(blocks, "'unsafe-inline'"), encoding='utf-8')
+print(out, out.stat().st_size // 1024, 'KB', [t['id'] for t in themes])

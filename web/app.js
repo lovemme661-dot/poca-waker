@@ -1,11 +1,11 @@
 'use strict';
-const BAKE = /*BAKE*/0;      // {name: dataURI}
-const META = /*META*/0;      // {env,key,t,hik,hit,additive,hmax}
+const THEMES = /*THEMES*/0;  // [{id,name,bg,meta:{env,key,t,hik,hit,additive,hmax},files:[...],hi:[...]}]
 const SAMPLE = 'ASSET:sample.jpg';
 const $ = id => document.getElementById(id);
 const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 const ctx2 = c => c.getContext('2d', { willReadFrequently: true });
-const BG = [0xeb, 0xe5, 0xe6];
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+let BG = rgb(THEMES[0].bg);
 const FW = 96, FH = 120, PW = 55, PH = 85, MAXT = 22, ROLL = -5 * Math.PI / 180;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const LIN = new Float32Array(256).map((_, i) => { const v = i / 255; return v <= .04045 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); });
@@ -16,14 +16,38 @@ function say(t) { clearTimeout(sayT); $('msg').textContent = t; if (t) sayT = se
 
 /* ---------- 그림 읽기 ---------- */
 function loadImg(url) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; }); }
-async function bakeImg(name) {
-  const u = BAKE[name];
-  try { return await loadImg(u); }
+/* 디코딩은 img.decode()로 그리기 흐름 밖에서, 안 되면 createImageBitmap */
+async function bakeImg(b64) {
+  const i = new Image(); i.src = 'data:image/webp;base64,' + b64;
+  try { await i.decode(); return i; }
   catch (e) {
-    const s = atob(u.slice(u.indexOf(',') + 1)), b = new Uint8Array(s.length);
-    for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
-    return createImageBitmap(new Blob([b], { type: u.slice(5, u.indexOf(';')) }), { premultiplyAlpha: 'none' });
+    const s = atob(b64), b = new Uint8Array(s.length);
+    for (let k = 0; k < s.length; k++) b[k] = s.charCodeAt(k);
+    return createImageBitmap(new Blob([b], { type: 'image/webp' }), { premultiplyAlpha: 'none' });
   }
+}
+/* 자료 조각: 한 파일본은 문서 안의 text/plain, 나눈 배포본은 data/*.js */
+const tick = () => new Promise(r => setTimeout(r, 30));
+async function loadChunk(name) {
+  const el = $('poca-' + name);
+  if (el) { await tick(); return JSON.parse(el.textContent); }
+  return new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = 'data/' + name + '.js';
+    sc.onload = () => { const d = (window.POCA_DATA || {})[name]; if (d) delete window.POCA_DATA[name]; sc.remove(); d ? res(d) : rej(new Error('data ' + name)); };
+    sc.onerror = () => { sc.remove(); rej(new Error('data ' + name)); };
+    document.head.append(sc);
+  });
+}
+async function loadParts(names) {
+  const all = {};
+  for (const n of names) { const d = await loadChunk(n); for (const k in d) all[k] = (all[k] || '') + d[k]; }
+  return all;
+}
+const dataCache = new Map();
+function themeData(i) {
+  if (!dataCache.has(i)) dataCache.set(i, loadParts(THEMES[i].files).catch(e => { dataCache.delete(i); throw e; }));
+  return dataCache.get(i);
 }
 function pixels(img, w, h) { const x = ctx2(mk(w, h)); x.drawImage(img, 0, 0, w, h); return x.getImageData(0, 0, w, h).data; }
 
@@ -99,7 +123,8 @@ void main(){
 }`.replace(/BASE_H/g, '4.5').replace('PW2', (PW / 2).toFixed(1)).replace('PH2', (PH / 2).toFixed(1));
 
 const cv = $('gl');
-let gl, U = {}, tex = {}, ready = false;
+let gl, U = {}, photoTex = null, ready = false, th = null, cur = 0;
+const cache = new Map();  // GPU에 올린 테마 (많아야 둘)
 function makeTex(src, unit, mip) {
   const t = gl.createTexture();
   gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
@@ -115,10 +140,9 @@ function makeTex(src, unit, mip) {
 }
 const bind = (unit, t) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); };
 
-let imgs = {}, aux = null, shadowC = null, box = { x0: -40, x1: 40, y0: -52, y1: 52 }, seen = { x0: -44, x1: 44, y0: -55, y1: 55 }, tc = [1, 1, 1];
 /* 시차용 높이: 부품을 조금 넓힌 뒤 기울기를 SLOPE 이하로 눌러, 기울여도 윤곽이 겹쳐 보이지 않게 한다 */
 const BASE = 4.5, SLOPE = 1.1, MAXPAR = .34;
-function reliefMap(W, H) {
+function reliefMap(imgs, META, W, H) {
   const w = 384, h = 480, ppm = w / FW, d = pixels(imgs.d, w, h), n = w * h;
   let a = new Float32Array(n), b = new Float32Array(n);
   for (let i = 0; i < n; i++) a[i] = Math.max(BASE, d[i * 4] / 255 * META.hmax);
@@ -171,9 +195,10 @@ function reliefMap(W, H) {
   const c = mk(w, h); c.getContext('2d').putImageData(im, 0, 0);
   return pixels(c, W, H);
 }
-function prepare() {
+function prepare(imgs, META) {
+  let box = { x0: -40, x1: 40, y0: -52, y1: 52 }, seen = { x0: -44, x1: 44, y0: -55, y1: 55 }, aux, shadowC, tc;
   /* aux: R = 시차용 높이, G = 카드 윤곽, B = 원래 높이 */
-  const W = 1024, H = 1280, d = pixels(imgs.d, W, H), a = pixels(imgs.a, W, H), rel = reliefMap(W, H);
+  const W = 1024, H = 1280, d = pixels(imgs.d, W, H), a = pixels(imgs.a, W, H), rel = reliefMap(imgs, META, W, H);
   let hasA = false; for (let i = 3; i < a.length; i += 4) if (a[i] < 250) { hasA = true; break; }
   const ch = hasA ? 3 : 0, out = new ImageData(W, H), o = out.data;
   /* 카드 밖에 떠 있는 작은 점(렌더 잡티)은 윤곽에서 지운다 */
@@ -229,6 +254,7 @@ function prepare() {
   /* 가운데(창)의 반사·투과량 */
   const at = img => { const x = ctx2(mk(8, 8)); x.drawImage(img, img.width * .47, img.height * .47, img.width * .06, img.height * .06, 0, 0, 8, 8); const p = x.getImageData(0, 0, 8, 8).data, s = [0, 0, 0]; for (let i = 0; i < 256; i += 4) for (let c = 0; c < 3; c++) s[c] += LIN[p[i + c]] / 64; return s; };
   tc = at(imgs.t).map(v => Math.max(.7, Math.min(1.1, v * META.t)));
+  return { aux, shadowC, box, seen, tc };
 }
 
 function initGL() {
@@ -244,10 +270,30 @@ function initGL() {
   const al = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(al); gl.vertexAttribPointer(al, 2, gl.FLOAT, false, 0, 0);
   ['uEnv', 'uKr', 'uKh', 'uKv', 'uT', 'uAux', 'uPhoto', 'uShadow', 'uRes', 'uCentre', 'uTilt', 'uShift', 'uPx', 'uSlide', 'uCamD', 'uEnvM', 'uKeyM', 'uTM', 'uAdd', 'uHmax', 'uW', 'uBg', 'uTc', 'uRot'].forEach(n => U[n] = gl.getUniformLocation(pr, n));
   ['uEnv', 'uKr', 'uKh', 'uKv', 'uT', 'uAux', 'uPhoto', 'uShadow'].forEach((n, i) => gl.uniform1i(U[n], i));
-  ['k_env', 'k1', 'k2', 'k3', 'k4', 'k5'].forEach(n => tex[n] = makeTex(imgs[n], 0));
-  tex.t = makeTex(imgs.t, 4); tex.aux = makeTex(aux, 5); tex.shadow = makeTex(shadowC, 7);
-  tex.photo = null;
+  photoTex = null;
   if (photoTexSrc) setPhotoTex();
+}
+
+/* ---------- 테마 올리고 내리기 ---------- */
+function freeTheme(i) { const t = cache.get(i); if (t) { Object.values(t.tex).forEach(x => gl.deleteTexture(x)); cache.delete(i); } }
+async function ensureTheme(i) {
+  let t = cache.get(i);
+  if (t) { cache.delete(i); cache.set(i, t); return t; }
+  const d = await themeData(i), meta = THEMES[i].meta, imgs = {};
+  await Promise.all(['k_env', 'k1', 'k2', 'k3', 'k4', 'k5', 't', 'd', 'a'].map(async n => { if (!d[n]) throw new Error('missing ' + n); imgs[n] = await bakeImg(d[n]); }));
+  await tick();
+  t = prepare(imgs, meta); t.meta = meta; t.i = i;
+  for (const k of [...cache.keys()]) if (cache.size > 1 && k !== cur) freeTheme(k);
+  while (gl.getError() !== gl.NO_ERROR && !gl.isContextLost());
+  t.tex = {};
+  ['k_env', 'k1', 'k2', 'k3', 'k4', 'k5'].forEach(n => t.tex[n] = makeTex(imgs[n], 0));
+  t.tex.t = makeTex(imgs.t, 4); t.tex.aux = makeTex(t.aux, 5); t.tex.shadow = makeTex(t.shadowC, 7);
+  delete t.shadowC;
+  Object.values(imgs).forEach(m => { if (m.close) m.close(); });
+  const err = gl.getError();
+  if (err !== gl.NO_ERROR) { Object.values(t.tex).forEach(x => gl.deleteTexture(x)); throw new Error('gl ' + err); }
+  cache.set(i, t);
+  return t;
 }
 
 /* ---------- 사진 ---------- */
@@ -263,8 +309,8 @@ function drawCrop(c, W, H) {
   x.drawImage(photo, ...cropRect(), 0, 0, W, H);
 }
 function setPhotoTex() {
-  if (tex.photo) gl.deleteTexture(tex.photo);
-  tex.photo = makeTex(photoTexSrc, 6, true);
+  if (photoTex) gl.deleteTexture(photoTex);
+  photoTex = makeTex(photoTexSrc, 6, true);
 }
 function updatePhoto() {
   if (!photoTexSrc) photoTexSrc = mk(1024, 2048);
@@ -306,14 +352,18 @@ function setRes(w, h, r) {
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
 }
 function layout() {
+  if (!th) return;
+  const seen = th.seen, wide = matchMedia('(orientation:landscape)').matches;
   const dpr = Math.min(2, window.devicePixelRatio || 1), w = cv.clientWidth, h = cv.clientHeight;
   setRes(w, h, dpr); dragDpr = dpr;
   const r = $('stage').getBoundingClientRect();
-  const px = Math.min(r.width * .97 / (seen.x1 - seen.x0), r.height * .985 / (seen.y1 - seen.y0));
+  const px = Math.min(r.width * (wide ? .8 : .93) / (seen.x1 - seen.x0), r.height * .985 / (seen.y1 - seen.y0));
   view = { w, h, dpr, px, cx: r.left + r.width / 2 - (seen.x0 + seen.x1) / 2 * px, cy: r.top + r.height / 2 + (seen.y0 + seen.y1) / 2 * px };
-  /* 가로 화면에서는 버튼을 카드 바로 옆에 둔다 */
-  const wide = matchMedia('(orientation:landscape)').matches, bar = $('bar').style;
-  bar.left = wide ? Math.min(w - bar_w(), r.left + r.width / 2 + (seen.x1 - seen.x0) / 2 * px + 20) + 'px' : '';
+  /* 화살표는 카드 양옆, 가로 화면에서는 버튼도 카드 바로 옆 */
+  const mid = r.left + r.width / 2, half = (seen.x1 - seen.x0) / 2 * px, ay = r.top + r.height / 2 - 24 + 'px';
+  const prev = $('prev').style, next = $('next').style, bar = $('bar').style;
+  prev.left = Math.max(0, mid - half - 40) + 'px'; next.left = Math.min(w - 40, mid + half) + 'px'; prev.top = next.top = ay;
+  bar.left = wide ? Math.min(w - bar_w(), mid + half + 46) + 'px' : '';
   render();
 }
 const bar_w = () => $('bar').offsetWidth + 8;
@@ -327,11 +377,12 @@ function rotation() {
   return m;
 }
 function render() {
-  if (!ready || gl.isContextLost()) return;
+  if (!ready || !th || gl.isContextLost()) return;
+  const META = th.meta, tex = th.tex, tc = th.tc;
   const d = cv.width / view.w, px = view.px * zoom * d, m = rotation();
   gl.viewport(0, 0, cv.width, cv.height);
   gl.uniform2f(U.uRes, cv.width, cv.height);
-  gl.uniform2f(U.uCentre, (view.cx * zoom + pan[0]) * d, (view.cy * zoom + pan[1]) * d);
+  gl.uniform2f(U.uCentre, (view.cx * zoom + pan[0] + offX) * d, (view.cy * zoom + pan[1]) * d);
   gl.uniform1f(U.uPx, px);
   const clamp = v => Math.max(-1, Math.min(1, v));
   const tx = clamp(pose.yaw / MAXT), ty = clamp(pose.pitch / MAXT);
@@ -354,7 +405,7 @@ function render() {
   gl.uniform3fv(U.uTc, tc);
   /* k1 정면, k2 왼쪽, k3 오른쪽, k4 위, k5 아래 (카드에서 본 빛 방향) */
   bind(0, tex.k_env); bind(1, tex.k1); bind(2, tx > 0 ? tex.k2 : tex.k3); bind(3, ty > 0 ? tex.k5 : tex.k4);
-  bind(4, tex.t); bind(5, tex.aux); bind(6, tex.photo); bind(7, tex.shadow);
+  bind(4, tex.t); bind(5, tex.aux); bind(6, photoTex); bind(7, tex.shadow);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 function frame(now) {
@@ -375,6 +426,16 @@ function frame(now) {
     slide = 105 * Math.pow(1 - k, 3);
     if (k < 1) busy = true; else revealT = 0;
   }
+  if (anim) {
+    const k = Math.max(0, Math.min(1, (now - anim.t0) / anim.ms));
+    offX = anim.from + (anim.to - anim.from) * (anim.out ? k * k : 1 - (1 - k) * (1 - k));
+    if (k < 1) busy = true; else { const done = anim.done; anim = null; done(); }
+  }
+  if (fade) {
+    const k = Math.max(0, Math.min(1, (now - fade.t0) / 320));
+    BG = fade.from.map((v, i) => v + (fade.to[i] - v) * k);
+    if (k < 1) busy = true; else fade = null;
+  }
   /* 움직이는 동안 느리면 해상도를 낮추고, 멈추면 다시 선명하게 */
   const moving = busy || pts.size > 0;
   if (moving && dt > .026) dragDpr = Math.max(1, dragDpr - .15);
@@ -389,8 +450,68 @@ function startReveal() {
   slide = 105; revealT = performance.now(); render(); kick();
 }
 
+/* ---------- 카드 고르기 ---------- */
+let offX = 0, anim = null, fade = null, want = 0, chain = Promise.resolve(), loadT = 0;
+const slideTo = (from, to, ms, out) => new Promise(done => { offX = from; anim = { from, to, ms, out, done, t0: performance.now() }; kick(); });
+function setBg(hex, now) {
+  document.documentElement.style.setProperty('--bg', hex);
+  const c = rgb(hex); document.documentElement.classList.toggle('dark', c[0] * .3 + c[1] * .59 + c[2] * .11 < 125);
+  if (now) { BG = rgb(hex); fade = null; } else { fade = { from: BG.slice(), to: rgb(hex), t0: performance.now() }; kick(); }
+}
+const tabs = THEMES.map((t, i) => {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = t.name; b.onclick = () => setTheme(i);
+  $('tabs').append(b); return b;
+});
+const markTab = () => tabs.forEach((b, i) => i === cur ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current'));
+if (THEMES.length < 2) $('tabs').hidden = $('prev').hidden = $('next').hidden = true;
+function loading(on) {
+  clearTimeout(loadT);
+  if (on) loadT = setTimeout(() => { $('loading').textContent = '불러오는 중'; }, 100);
+  else $('loading').textContent = '';
+}
+async function switchTo(i, dir) {
+  if (i !== want) return;
+  if (i === cur) { if (offX) await slideTo(offX, 0, 160); return; }
+  let t;
+  loading(true);
+  try { t = await ensureTheme(i); }
+  catch (e) {
+    console.warn(e); want = cur; offX = 0; render();
+    say('이 카드를 불러오지 못했어요. 잠시 뒤 다시 골라 주세요.'); return;
+  } finally { loading(false); }
+  if (i !== want) return;
+  const d = dir || (i > cur ? 1 : -1), still = reduced || document.hidden;
+  if (!still) await slideTo(offX, -d * view.w, 140, true);
+  th = t; cur = i; zoom = 1; pan = [0, 0]; markTab(); setBg(THEMES[i].bg, still);
+  offX = still ? 0 : d * view.w;
+  layout();
+  if (!still) await slideTo(d * view.w, 0, 180);
+}
+function setTheme(i, dir) {
+  if (!ready || !THEMES[i]) return Promise.resolve();
+  want = i;
+  chain = chain.then(() => switchTo(i, dir)).catch(e => console.warn(e));
+  return chain;
+}
+const step = dir => setTheme((want + dir + THEMES.length) % THEMES.length, dir);
+$('prev').onclick = () => step(-1); $('next').onclick = () => step(1);
+addEventListener('keydown', e => {
+  if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+  if (e.target === $('crop') || e.target === $('zoom') || $('saveView')) return;
+  e.preventDefault(); step(e.key === 'ArrowLeft' ? -1 : 1);
+});
+const idle = () => new Promise(r => window.requestIdleCallback ? requestIdleCallback(r, { timeout: 4000 }) : setTimeout(r, 600));
+async function preload() {
+  for (let i = 0; i < THEMES.length; i++) if (i !== cur) { await idle(); try { await themeData(i); } catch (e) { console.warn(e); } }
+}
+
 /* ---------- 끌기·확대 ---------- */
-const pts = new Map(); let g0 = null;
+const pts = new Map(); let g0 = null, sw = null;
+function onCard(x, y) {
+  if (!th) return true;
+  const mx = (x - view.cx) / view.px, my = (view.cy - y) / view.px, b = th.seen;
+  return mx > b.x0 && mx < b.x1 && my > b.y0 && my < b.y1;
+}
 function zoomAt(nz, x, y) {
   nz = Math.max(1, Math.min(3.5, nz));
   /* screen = base*zoom + pan */
@@ -401,11 +522,15 @@ cv.addEventListener('pointerdown', e => {
   if (!$('pop').hidden) closePop();
   cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
   dragging = true; g0 = null; pose.vy = pose.vp = 0;
+  if (sw && sw.id !== e.pointerId) { sw = null; if (!anim) offX = 0; }
+  else if (pts.size === 1 && zoom === 1 && THEMES.length > 1 && !anim && !onCard(e.clientX, e.clientY)) sw = { id: e.pointerId, x: e.clientX, y: e.clientY };
 });
 cv.addEventListener('pointermove', e => {
   const o = pts.get(e.pointerId); if (!o) return;
   pts.set(e.pointerId, [e.clientX, e.clientY]);
-  if (pts.size === 1) {
+  if (sw && pts.size === 1) {
+    if (!anim && !reduced) offX = (e.clientX - sw.x) * .6;
+  } else if (pts.size === 1) {
     const k = MAXT / Math.min(240, view.w * .4), dx = e.clientX - o[0], dy = e.clientY - o[1];
     pose.yaw = Math.max(-MAXT, Math.min(MAXT, pose.yaw + dx * k));
     pose.pitch = Math.max(-MAXT, Math.min(MAXT, pose.pitch - dy * k));
@@ -416,14 +541,22 @@ cv.addEventListener('pointermove', e => {
   }
   kick();
 });
-const up = e => { pts.delete(e.pointerId); g0 = null; if (!pts.size) { dragging = false; if (reduced) pose.yaw = pose.pitch = 0; kick(); } };
+const up = e => {
+  if (sw && sw.id === e.pointerId) {
+    const dx = e.clientX - sw.x, dy = e.clientY - sw.y; sw = null;
+    if (e.type === 'pointerup' && Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.3) step(dx < 0 ? 1 : -1);
+    else if (offX && !anim) slideTo(offX, 0, 160);
+  }
+  pts.delete(e.pointerId); g0 = null; if (!pts.size) { dragging = false; if (reduced) pose.yaw = pose.pitch = 0; kick(); } };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
 cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(zoom * Math.exp(-e.deltaY * .0015), e.clientX, e.clientY); kick(); }, { passive: false });
 cv.addEventListener('dblclick', () => { zoom = 1; pan = [0, 0]; kick(); });
 
 /* ---------- 저장 ---------- */
-async function exportBlob() {
-  const hk = await bakeImg('hi_k'), ht = await bakeImg('hi_t');
+async function exportBlob(t0 = th) {
+  const { box, aux, tc, meta: META } = t0, BG = rgb(THEMES[t0.i].paper);
+  const hd = await loadParts(THEMES[t0.i].hi);
+  const hk = await bakeImg(hd.hi_k), ht = await bakeImg(hd.hi_t);
   const m = .4, x0 = box.x0 - m, y1 = box.y1 + m, bw = box.x1 - box.x0 + 2 * m, bh = box.y1 - box.y0 + 2 * m;
   const W = 2400, s = W / bw, H = Math.round(bh * s);
   const out = mk(W, H), ox = out.getContext('2d');
@@ -486,8 +619,9 @@ async function saveArt(blob, filename) {
 let saving = false;
 async function save() {
   if (saving || !ready) return;
-  saving = true; $('btnSave').disabled = true; say('PNG를 만드는 중이에요.');
-  try { await new Promise(r => setTimeout(r, 30)); await saveArt(await exportBlob(), '포카웨이커_v7.png'); }
+  saving = true; $('btnSave').disabled = true;
+  const t0 = th, name = THEMES[t0.i].name.replace(/\s/g, ''); say('PNG를 만드는 중이에요.');
+  try { await new Promise(r => setTimeout(r, 30)); await saveArt(await exportBlob(t0), '포카웨이커_v8_' + name + '.png'); }
   catch (e) { console.error(e); say('저장하지 못했어요. 다시 눌러 주세요.'); }
   saving = false; $('btnSave').disabled = false;
 }
@@ -530,21 +664,29 @@ addEventListener('paste', e => {
 });
 addEventListener('resize', () => { zoom = 1; pan = [0, 0]; layout(); });
 cv.addEventListener('webglcontextlost', e => e.preventDefault());
-cv.addEventListener('webglcontextrestored', () => { initGL(); render(); });
-
+cv.addEventListener('webglcontextrestored', async () => {
+  cache.clear(); th = null; initGL();
+  try { th = await ensureTheme(cur); layout(); } catch (e) { console.warn(e); say('카드를 다시 불러오지 못했어요. 새로 고쳐 주세요.'); }
+});
 async function loadSample() { setPhoto(await toCanvas(SAMPLE)); render(); }
 async function toCanvas(u) { const i = await loadImg(u); const c = mk(i.width, i.height); c.getContext('2d').drawImage(i, 0, 0); return c; }
 async function boot() {
+  try { initGL(); }
+  catch (e) { console.error(e); say('이 브라우저에서는 카드를 그릴 수 없어요. 최신 브라우저로 열어 주세요.'); return; }
   try {
-    await Promise.all(['k_env', 'k1', 'k2', 'k3', 'k4', 'k5', 't', 'd', 'a'].map(async n => { imgs[n] = await bakeImg(n); }));
-    prepare(); initGL();
+    loading(true);
+    setBg(THEMES[0].bg, true); markTab();
+    th = await ensureTheme(0);
     ready = true;
     await loadSample(); layout();
     if (document.fonts) document.fonts.ready.then(layout);
-  } catch (e) { console.error(e); say('이 브라우저에서는 카드를 그릴 수 없어요. 최신 브라우저로 열어 주세요.'); }
+    preload();
+  } catch (e) { console.error(e); say('카드를 불러오지 못했어요. 새로 고쳐 주세요.'); }
+  finally { loading(false); }
 }
 window.__poca = {
   ready: boot(),
   setPose(yaw, pitch) { dragging = true; pose.yaw = yaw; pose.pitch = pitch; pose.vy = pose.vp = 0; render(); },
-  exportPNG: exportBlob, render, loadSample,
+  exportPNG: () => exportBlob(), render, loadSample, setTheme, themes: THEMES.map(t => t.name),
+  get theme() { return cur; }, get gpuThemes() { return [...cache.keys()]; }, get gl() { return gl; },
 };
